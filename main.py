@@ -16,6 +16,41 @@ import time
 import json
 import threading
 from datetime import datetime
+import traceback as _traceback
+
+# ============================================================
+# 全局崩溃日志 — 未捕获异常写入 crash.log
+# ============================================================
+def _crash_base_dir():
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+def _write_crash_log(exc_type, exc_value, exc_tb, label=""):
+    try:
+        p = os.path.join(_crash_base_dir(), 'crash.log')
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ")
+            if label:
+                f.write(f"[{label}] ")
+            _traceback.print_exception(exc_type, exc_value, exc_tb, file=f)
+            f.write("-" * 60 + "\n")
+    except Exception:
+        pass
+
+def _global_excepthook(exc_type, exc_value, exc_tb):
+    _write_crash_log(exc_type, exc_value, exc_tb, "主线程")
+    orig = getattr(sys, '__excepthook__', None)
+    if orig:
+        orig(exc_type, exc_value, exc_tb)
+
+sys.excepthook = _global_excepthook
+
+if hasattr(threading, 'excepthook'):
+    def _thread_excepthook(args):
+        lbl = f"线程:{args.thread.name}"
+        _write_crash_log(args.exc_type, args.exc_value, args.exc_traceback, lbl)
+    threading.excepthook = _thread_excepthook
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 _kms_path = os.path.join(os.path.dirname(__file__), 'kms')
@@ -42,13 +77,10 @@ def load_config():
         "1920x1080": {
             "ZONE4": [1562, 874, 1725, 898],
             "ZONE1": [1160, 635, 1304, 660],
-            "SUCCESS_REGION": [1646, 870, 1722, 885],
             "MOVE1_POS": [1639, 937],
             "MOVE2_POS": [1235, 706],
             "REFRESH_POS": [1378, 178],
             "BACK_POS": [940, 940],
-            "MARKET_POS": [1680, 880],
-            "FOLLOW_POS": [1708, 208],
             "RESULT_ZONE": [742, 147, 1174, 189],
         }
     }
@@ -66,17 +98,15 @@ CONFIG = load_config()
 DELAY_MS = CONFIG.get('delay', 860)
 
 ZONE4   = CONFIG.get('1920x1080', {}).get('ZONE4',   [1562, 874, 1725, 898])
-ZONE1   = CONFIG.get('1920x1080', {}).get('ZONE1',   [1638, 922, 1657, 943])
-SUCCESS = CONFIG.get('1920x1080', {}).get('SUCCESS_REGION', [1646, 870, 1722, 885])
+ZONE1   = CONFIG.get('1920x1080', {}).get('ZONE1',   [1160, 635, 1304, 660])
 MOVE1_POS = CONFIG.get('1920x1080', {}).get('MOVE1_POS', [1639, 937])
 MOVE2_POS = CONFIG.get('1920x1080', {}).get('MOVE2_POS', [1235, 706])
 REFRESH_POS = CONFIG.get('1920x1080', {}).get('REFRESH_POS', [1378, 178])
 BACK_POS = CONFIG.get('1920x1080', {}).get('BACK_POS', [940, 940])
-RESULT_ZONE = CONFIG.get('1920x1080', {}).get('RESULT_ZONE', [0, 0, 0, 0])
+RESULT_ZONE = CONFIG.get('1920x1080', {}).get('RESULT_ZONE', [742, 147, 1174, 189])
 
 ZONE4_REGION   = (ZONE4[0], ZONE4[1], ZONE4[2] - ZONE4[0], ZONE4[3] - ZONE4[1])
 ZONE1_REGION   = (ZONE1[0], ZONE1[1], ZONE1[2] - ZONE1[0], ZONE1[3] - ZONE1[1])
-SUCCESS_REGION = (SUCCESS[0], SUCCESS[1], SUCCESS[2] - SUCCESS[0], SUCCESS[3] - SUCCESS[1])
 RESULT_REGION = (RESULT_ZONE[0], RESULT_ZONE[1], RESULT_ZONE[2] - RESULT_ZONE[0], RESULT_ZONE[3] - RESULT_ZONE[1])
 ENTER_POS     = (MOVE1_POS[0], MOVE1_POS[1])
 CONFIRM_POS   = (MOVE2_POS[0], MOVE2_POS[1])
