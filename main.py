@@ -74,11 +74,15 @@ def load_config():
     if os.path.exists(config_path):
         with open(config_path, 'r', encoding='utf-8') as f:
             config = json.load(f)
-        # 兼容旧版区域名称，保存配置时统一使用界面名称。
+        # 兼容旧版区域名称，并立即写回，保持磁盘配置与运行时一致。
         screen_config = config.get('1920x1080', {})
+        migrated = False
         for old_key, new_key in (('ZONE4', 'MAIN_ZONE'), ('ZONE1', 'CONFIRM_ZONE')):
             if old_key in screen_config:
                 screen_config.setdefault(new_key, screen_config.pop(old_key))
+                migrated = True
+        if migrated:
+            save_config(config)
         return config
     return {
         "delay": 862,
@@ -99,7 +103,7 @@ def save_config(config):
     else:
         base = os.path.dirname(os.path.abspath(__file__))
     config_path = os.path.join(base, 'config.json')
-    with open(config_path, 'w', encoding='utf-8') as f:
+    with open(config_path, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(config, f, indent=4, ensure_ascii=False)
 
 CONFIG = load_config()

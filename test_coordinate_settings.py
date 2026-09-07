@@ -12,6 +12,30 @@ from coordinate_settings import CoordinateSettings, ScreenSelector, normalize_se
 
 
 class CoordinateTests(unittest.TestCase):
+    def test_legacy_coordinate_names_are_migrated_on_disk(self):
+        original = {
+            'delay': 863, 'batch_mode': True,
+            '1920x1080': {'ZONE1': [1, 2, 30, 40], 'ZONE4': [5, 6, 70, 80],
+                         'MAIN_ZONE': [9, 10, 90, 100], 'BACK_POS': [11, 12]},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, 'config.json')
+            path.write_text(json.dumps(original), encoding='utf-8')
+            with patch.object(main, '__file__', str(Path(directory, 'main.py'))):
+                migrated = main.load_config()
+                self.assertEqual(json.loads(path.read_text(encoding='utf-8')), migrated)
+                screen = migrated['1920x1080']
+                self.assertNotIn('ZONE1', screen)
+                self.assertNotIn('ZONE4', screen)
+                self.assertEqual(screen['CONFIRM_ZONE'], [1, 2, 30, 40])
+                self.assertEqual(screen['MAIN_ZONE'], [9, 10, 90, 100])
+                self.assertEqual(screen['BACK_POS'], [11, 12])
+                self.assertEqual(migrated['delay'], 863)
+                self.assertTrue(migrated['batch_mode'])
+                with patch.object(main, 'save_config') as save:
+                    self.assertEqual(main.load_config(), migrated)
+                    save.assert_not_called()
+
     def test_reverse_drag_and_negative_monitor_coordinates(self):
         self.assertEqual(normalize_selection((10, 40), (-100, -20), True),
                          [-100, -20, 10, 40])
