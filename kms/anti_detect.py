@@ -6,7 +6,6 @@
 """
 import ctypes
 import ctypes.wintypes
-import os
 import random
 import threading
 import time
@@ -19,7 +18,6 @@ WS_EX_NOACTIVATE = 0x08000000
 
 ProcessDebugPort = 7
 ProcessDebugObjectHandle = 30
-ProcessDebugFlags = 31
 
 _FAKE_TITLES = [
     "Windows 资源管理器", "系统进程服务", "Microsoft Windows 更新助手",

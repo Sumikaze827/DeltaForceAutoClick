@@ -17,7 +17,13 @@ datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('PIL')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
-datas += [('kms', 'kms')]
+# 只打包 kms 下的 .py 文件，排除 .pyd（避免 Python 版本不匹配导致崩溃）
+import os as _os
+_kms_dir = _os.path.join(_os.path.dirname(_os.path.abspath(SPEC)), 'kms')
+if _os.path.isdir(_kms_dir):
+    for _f in _os.listdir(_kms_dir):
+        if _f.endswith('.py'):
+            datas += [(_os.path.join('kms', _f), 'kms')]
 
 a = Analysis(
     ['main.py'],

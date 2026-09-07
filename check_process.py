@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """检查 DeltaForce 相关进程"""
 import psutil
-import time
-import sys
 
 def find_delta_processes():
     print("=== DeltaForce 相关进程 ===\n")

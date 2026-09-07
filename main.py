@@ -10,17 +10,54 @@ import os
 import time
 import json
 import threading
-import sys
-import os
-import time
-import json
-import threading
 from datetime import datetime
+import traceback as _traceback
+
+# ============================================================
+# 全局崩溃日志 — 未捕获异常写入 crash.log
+# ============================================================
+def _crash_base_dir():
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+def _write_crash_log(exc_type, exc_value, exc_tb, label=""):
+    try:
+        p = os.path.join(_crash_base_dir(), 'crash.log')
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ")
+            if label:
+                f.write(f"[{label}] ")
+            _traceback.print_exception(exc_type, exc_value, exc_tb, file=f)
+            f.write("-" * 60 + "\n")
+    except Exception:
+        pass
+
+def _global_excepthook(exc_type, exc_value, exc_tb):
+    _write_crash_log(exc_type, exc_value, exc_tb, "主线程")
+    orig = getattr(sys, '__excepthook__', None)
+    if orig:
+        orig(exc_type, exc_value, exc_tb)
+
+sys.excepthook = _global_excepthook
+
+if hasattr(threading, 'excepthook'):
+    def _thread_excepthook(args):
+        lbl = f"线程:{args.thread.name}"
+        _write_crash_log(args.exc_type, args.exc_value, args.exc_traceback, lbl)
+    threading.excepthook = _thread_excepthook
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 _kms_path = os.path.join(os.path.dirname(__file__), 'kms')
 if os.path.isdir(_kms_path):
     sys.path.insert(0, _kms_path)
+
+# 在截图模块和 Tk 初始化前启用物理像素坐标，避免系统缩放造成选区偏移。
+import ctypes
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except (AttributeError, OSError):
+    ctypes.windll.user32.SetProcessDPIAware()
 
 import mss
 import numpy as np
@@ -36,17 +73,23 @@ def load_config():
     config_path = os.path.join(base, 'config.json')
     if os.path.exists(config_path):
         with open(config_path, 'r', encoding='utf-8') as f:
-            return json.load(f)
+            config = json.load(f)
+        # 兼容旧版区域名称，保存配置时统一使用界面名称。
+        screen_config = config.get('1920x1080', {})
+        for old_key, new_key in (('ZONE4', 'MAIN_ZONE'), ('ZONE1', 'CONFIRM_ZONE')):
+            if old_key in screen_config:
+                screen_config.setdefault(new_key, screen_config.pop(old_key))
+        return config
     return {
-        "delay": 860,
+        "delay": 862,
         "1920x1080": {
-            "ZONE4": [1562, 874, 1725, 898],
-            "ZONE1": [1638, 922, 1657, 943],
-            "SUCCESS_REGION": [1646, 870, 1722, 885],
+            "MAIN_ZONE": [1562, 874, 1725, 898],
+            "CONFIRM_ZONE": [1160, 635, 1304, 660],
             "MOVE1_POS": [1639, 937],
             "MOVE2_POS": [1235, 706],
             "REFRESH_POS": [1378, 178],
             "BACK_POS": [940, 940],
+            "RESULT_ZONE": [742, 147, 1174, 189],
         }
     }
 
@@ -62,23 +105,31 @@ def save_config(config):
 CONFIG = load_config()
 DELAY_MS = CONFIG.get('delay', 860)
 
-ZONE4   = CONFIG.get('1920x1080', {}).get('ZONE4',   [1562, 874, 1725, 898])
-ZONE1   = CONFIG.get('1920x1080', {}).get('ZONE1',   [1638, 922, 1657, 943])
-SUCCESS = CONFIG.get('1920x1080', {}).get('SUCCESS_REGION', [1646, 870, 1722, 885])
-MOVE1_POS = CONFIG.get('1920x1080', {}).get('MOVE1_POS', [1639, 937])
-MOVE2_POS = CONFIG.get('1920x1080', {}).get('MOVE2_POS', [1235, 706])
-REFRESH_POS = CONFIG.get('1920x1080', {}).get('REFRESH_POS', [1378, 178])
-BACK_POS = CONFIG.get('1920x1080', {}).get('BACK_POS', [940, 940])
-RESULT_ZONE = CONFIG.get('1920x1080', {}).get('RESULT_ZONE', [0, 0, 0, 0])
+from coordinate_settings import CoordinateSettings, coordinate_variables
 
-ZONE4_REGION   = (ZONE4[0], ZONE4[1], ZONE4[2] - ZONE4[0], ZONE4[3] - ZONE4[1])
-ZONE1_REGION   = (ZONE1[0], ZONE1[1], ZONE1[2] - ZONE1[0], ZONE1[3] - ZONE1[1])
-SUCCESS_REGION = (SUCCESS[0], SUCCESS[1], SUCCESS[2] - SUCCESS[0], SUCCESS[3] - SUCCESS[1])
-RESULT_REGION = (RESULT_ZONE[0], RESULT_ZONE[1], RESULT_ZONE[2] - RESULT_ZONE[0], RESULT_ZONE[3] - RESULT_ZONE[1])
-ENTER_POS     = (MOVE1_POS[0], MOVE1_POS[1])
-CONFIRM_POS   = (MOVE2_POS[0], MOVE2_POS[1])
-REFRESH_POS_T = (REFRESH_POS[0], REFRESH_POS[1])
-BACK_POS_T    = (BACK_POS[0], BACK_POS[1])
+def apply_coordinate_config(config):
+    global MAIN_ZONE, CONFIRM_ZONE, RESULT_ZONE
+    global MOVE1_POS, MOVE2_POS, REFRESH_POS, BACK_POS
+    global MAIN_ZONE_REGION, CONFIRM_ZONE_REGION, RESULT_REGION
+    global ENTER_POS, CONFIRM_POS, REFRESH_POS_T, BACK_POS_T
+    values = coordinate_variables(config)
+    MAIN_ZONE = values['MAIN_ZONE']
+    CONFIRM_ZONE = values['CONFIRM_ZONE']
+    RESULT_ZONE = values['RESULT_ZONE']
+    MOVE1_POS = values['MOVE1_POS']
+    MOVE2_POS = values['MOVE2_POS']
+    REFRESH_POS = values['REFRESH_POS']
+    BACK_POS = values['BACK_POS']
+    MAIN_ZONE_REGION = values['MAIN_ZONE_REGION']
+    CONFIRM_ZONE_REGION = values['CONFIRM_ZONE_REGION']
+    RESULT_REGION = values['RESULT_REGION']
+    ENTER_POS = values['ENTER_POS']
+    CONFIRM_POS = values['CONFIRM_POS']
+    REFRESH_POS_T = values['REFRESH_POS_T']
+    BACK_POS_T = values['BACK_POS_T']
+
+
+apply_coordinate_config(CONFIG)
 
 # ============================================================
 # OCR
@@ -123,8 +174,14 @@ class OCRHandler:
         self._last_duration = time.time() - start
         return result
 
+    @staticmethod
+    def is_listing_duration(text):
+        """天/小时是公示结束后的上架时长，不能当成秒倒计时。"""
+        import re
+        return bool(re.search(r'[\d零一二两三四五六七八九十百]+\s*(?:天|小时|小時)', text or ''))
+
     def extract_countdown(self, text):
-        if not text:
+        if not text or self.is_listing_duration(text):
             return None
         chinese_map = {'零':'0','一':'1','二':'2','三':'3','四':'4','五':'5','六':'6','七':'7','八':'8','九':'9',
                        '分':':', '秒':'', '：':':', '，':'', ',':'', '。':'', '.':''}
@@ -160,8 +217,6 @@ class OCRHandler:
 # ============================================================
 # 鼠标（Win32 API）
 # ============================================================
-import ctypes
-from ctypes import wintypes
 user32 = ctypes.windll.user32
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
@@ -231,12 +286,12 @@ class GrabRunner(threading.Thread):
         self._idle_wait_counter = 0
         self._entering_elapsed = 0
         self._entering_has_countdown = False  # entering状态是否读到过有效倒计时
+        self._direct_purchase = False
         self._countdown_last_refresh = 0  # countdown上次刷新时间戳
         self._batch_mode = batch_mode
         self._self_correct = self_correct
         self._self_correct_cb = self_correct_cb
         self._last_ocr_ms = 0
-        self._log_dir = None
         self._log_file = None
 
     def _log(self, msg):
@@ -329,6 +384,20 @@ class GrabRunner(threading.Thread):
         self._log(f"点击 {label} ({x}, {y})")
         mouse_click(x, y)
 
+    def _enter_confirmation(self, direct_purchase=False):
+        self.click(*ENTER_POS, "进入")
+        self.state = "entering"
+        self._status("进入中", "yellow")
+        self._entering_elapsed = 0
+        self._entering_has_countdown = False
+        self._direct_purchase = direct_purchase
+        self._countdown_last_refresh = 0
+        self.last_digits = None
+        self._jump_confirming = False
+        self._jump_value = None
+        self._jump_confirm_count = 0
+        time.sleep(0.5)
+
     def run(self):
         self.running = True
         self._log("抢购线程启动")
@@ -340,15 +409,24 @@ class GrabRunner(threading.Thread):
 
         while self.running:
             try:
-                img = self.capture.capture_to_numpy(ZONE4_REGION)
-                digits, raw = self.ocr.recognize_countdown(img)
+                digits, main_raw = None, ""
+                if self.state in {"idle", "countdown"}:
+                    img = self.capture.capture_to_numpy(MAIN_ZONE_REGION)
+                    digits, main_raw = self.ocr.recognize_countdown(img)
+                if not self.running:
+                    break
+
+                if self.state in {"idle", "countdown"} and OCRHandler.is_listing_duration(main_raw):
+                    self._log(f"主界面显示上架时长 '{main_raw}'，进入确认界面直接购买")
+                    self._enter_confirmation(direct_purchase=True)
+                    continue
 
                 if digits is not None and self.state not in {"entering", "done"}:
                     ocr_ms = self.ocr.get_last_duration_ms()
                     self._last_ocr_ms = ocr_ms
                     self._idle_wait_counter = 0
 
-                    self._log(f"主倒计时: {digits}s | OCR {ocr_ms}ms | {self.state}")
+                    self._log(f"主界面倒计时: {digits}s | OCR {ocr_ms}ms | {self.state}")
 
                     # 批量模式：countdown状态每15秒点一次刷新
                     if self._batch_mode and self.state == "countdown":
@@ -409,15 +487,8 @@ class GrabRunner(threading.Thread):
                             continue
                         if digits <= 3:
                             self._log(f"倒计时 ≤ 3s，点击进入")
-                            self.click(*ENTER_POS, "进入")
-                            self.state = "entering"
-                            self._status("进入中", "yellow")
-                            self._entering_elapsed = 0
-                            self._entering_has_countdown = False  # 重置倒计时标志
-                            self._countdown_last_refresh = 0  # 重置刷新计时
-                            self.last_digits = None  # 重置跳变检测，避免误判
-                            time.sleep(0.5)
-                            # 不 continue，让下一帧进 entering 读 ZONE1
+                            self._enter_confirmation()
+                            # 不 continue，让下一帧进 entering 读取确认界面倒计时
 
                 elif self.state in {"idle", "countdown"}:
                     # digits is None 时，batch模式也执行刷新逻辑
@@ -442,49 +513,61 @@ class GrabRunner(threading.Thread):
                     if self._entering_elapsed == 1:
                         self._log("等待确认界面加载...")
                         time.sleep(0.5)
-                    img2 = self.capture.capture_to_numpy(ZONE1_REGION)
+                    if not self.running:
+                        break
+                    img2 = self.capture.capture_to_numpy(CONFIRM_ZONE_REGION)
                     cdigits, raw = self.ocr.recognize_countdown(img2)
                     ocr_ms = self.ocr.get_last_duration_ms()
-                    self._log(f"ZONE1: {cdigits}s raw='{raw}' | OCR {ocr_ms}ms")
+                    self._log(f"确认界面倒计时: {cdigits}s raw='{raw}' | OCR {ocr_ms}ms")
                     self._last_ocr_ms = ocr_ms
-                    if cdigits is not None and cdigits == 0:
-                        adjusted_delay = max(0, DELAY_MS - self._last_ocr_ms)
-                        self._log(f"确认归零，等待 {adjusted_delay}ms (原始{DELAY_MS}ms - OCR{self._last_ocr_ms}ms)")
-                        time.sleep(adjusted_delay / 1000)
+                    if not self.running:
+                        break
+                    if cdigits is not None and cdigits > 0:
+                        # 确认界面仍有有效倒计时，以当前界面为准。
+                        self._direct_purchase = False
+                        self._entering_has_countdown = True
+                    elif self._direct_purchase or OCRHandler.is_listing_duration(raw):
+                        self._log("公示倒计时已结束，直接确认付款")
+                        self._direct_purchase = False
                         self.click(*CONFIRM_POS, "确认")
                         self.state = "done"
                         time.sleep(0.3)
-                    elif cdigits is not None:
-                        self._entering_has_countdown = True
+                    elif cdigits == 0:
+                        adjusted_delay = max(0, DELAY_MS - self._last_ocr_ms)
+                        self._log(f"确认归零，等待 {adjusted_delay}ms (原始{DELAY_MS}ms - OCR{self._last_ocr_ms}ms)")
+                        time.sleep(adjusted_delay / 1000)
+                        if not self.running:
+                            break
+                        self.click(*CONFIRM_POS, "确认")
+                        self.state = "done"
+                        time.sleep(0.3)
                     elif cdigits is None:
                         if self._entering_elapsed > 5 and not self._entering_has_countdown:
-                            self._log("ZONE1 持续无内容，返回countdown")
+                            self._log("确认界面持续无内容，返回countdown")
                             self.click(*BACK_POS_T, "返回")
                             self.state = "countdown"
                             self._entering_elapsed = 0
                             self._countdown_last_refresh = 0
                             time.sleep(0.3)
                         elif self._entering_elapsed > 40:
-                            self._log(f"ZONE1 超时，返回countdown")
+                            self._log(f"确认界面超时，返回countdown")
                             self.click(*BACK_POS_T, "返回")
                             self.state = "countdown"
                             self._entering_elapsed = 0
                             self._countdown_last_refresh = 0
                             time.sleep(0.3)
                         else:
-                            self._log("ZONE1 无内容，等待...")
+                            self._log("确认界面无内容，等待...")
                             time.sleep(0.05)
 
                 elif self.state == "done":
-                    result = self._check_result()
-                    if result == "success":
-                        pass  # 已停止
+                    self._check_result()
                     # 重置状态，继续监控
                     self.state = "idle"
+                    self._direct_purchase = False
                     self.last_digits = None
                     self._refreshed = False
                     self._countdown_last_refresh = 0
-                    self._countdown_elapsed = 0
                     continue
 
                 else:
@@ -512,7 +595,7 @@ class GrabRunner(threading.Thread):
 # ============================================================
 def start_gui():
     import tkinter as tk
-    from tkinter import scrolledtext
+    from tkinter import scrolledtext, messagebox
 
     root = tk.Tk()
     root.title("DFAC")
@@ -529,9 +612,13 @@ def start_gui():
     btn_frame.pack(pady=5)
 
     topmost_var = tk.BooleanVar(value=True)
+    coordinate_settings_open = False
 
     def force_topmost():
         if topmost_var.get():
+            if coordinate_settings_open:
+                root.after(100, force_topmost)
+                return
             hwnd = root.winfo_id()
             user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0004)
             root.after(100, force_topmost)
@@ -615,8 +702,43 @@ def start_gui():
         on_delay_change()
         add_log(f"[自修正] {keyword}，延迟{'+' if delta > 0 else ''}{delta}ms → {new_val}ms")
 
+    def open_coordinate_settings():
+        nonlocal coordinate_settings_open
+        if coordinate_settings_open:
+            return
+        if runner_ref[0] is not None and runner_ref[0].is_alive():
+            messagebox.showinfo('坐标设置', '请先停止抢购，等待线程结束后再修改坐标。', parent=root)
+            return
+        coordinate_settings_open = True
+        btn_start.config(state='disabled')
+
+        def save_coordinate(key, value):
+            config = load_config()
+            config.setdefault('1920x1080', {})[key] = value
+            save_config(config)
+            CONFIG.clear()
+            CONFIG.update(config)
+            apply_coordinate_config(config)
+            add_log(f'[坐标设置] {key} = {value}，已保存并生效')
+
+        def closed():
+            nonlocal coordinate_settings_open
+            coordinate_settings_open = False
+            btn_start.config(state='normal')
+
+        try:
+            CoordinateSettings(root, lambda: coordinate_variables(CONFIG), save_coordinate, closed)
+        except Exception:
+            closed()
+            raise
+
+    tk.Button(delay_frame, text='坐标设置', font=('Consolas', 10),
+              command=open_coordinate_settings).pack(side=tk.LEFT, padx=12)
+
     def toggle():
-        if runner_ref[0] is None or not runner_ref[0].running:
+        if coordinate_settings_open:
+            return
+        if runner_ref[0] is None or not runner_ref[0].is_alive():
             ocr_h = OCRHandler()
             if ocr_h._mode is None:
                 add_log("[错误] 未找到可用 OCR")
@@ -649,7 +771,7 @@ def start_gui():
 
     init_kms(add_log)
 
-    def on_esc(e):
+    def on_esc(_event):
         if runner_ref[0]:
             runner_ref[0].stop()
         root.destroy()
